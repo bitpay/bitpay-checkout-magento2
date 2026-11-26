@@ -27,6 +27,6 @@ class WebhookVerifier
             )
         );
 
-        return $sigHeader === $hmac;
+        return hash_equals($hmac, $sigHeader);
     }
 }
