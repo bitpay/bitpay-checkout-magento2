@@ -73,4 +73,26 @@ class BitpayInvoice extends AbstractDb
 
         return $row;
     }
+
+    /**
+     * Get invoice by order entity id and BitPay invoice id
+     *
+     * @param string $orderId Order entity id
+     * @param string $invoiceId BitPay invoice id
+     * @return array|null
+     */
+    public function getByOrderIdAndInvoiceId(string $orderId, string $invoiceId): ?array
+    {
+        $connection = $this->getConnection();
+        $tableName = $connection->getTableName(self::TABLE_NAME);
+
+        $sql = $connection->select()
+            ->from($tableName)
+            ->where('order_id = ?', $orderId)
+            ->where('invoice_id = ?', $invoiceId);
+
+        $row = $connection->fetchRow($sql);
+
+        return $row ?: null;
+    }
 }

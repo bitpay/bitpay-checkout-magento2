@@ -44,4 +44,16 @@ class BitpayInvoiceRepository
     {
         return $this->bitpayInvoice->getByOrderId($orderId);
     }
+
+    /**
+     * Get Invoice by order entity id and BitPay invoice id
+     *
+     * @param string $orderId Order entity id
+     * @param string $invoiceId BitPay invoice id
+     * @return array|null
+     */
+    public function getByOrderIdAndInvoiceId(string $orderId, string $invoiceId): ?array
+    {
+        return $this->bitpayInvoice->getByOrderIdAndInvoiceId($orderId, $invoiceId);
+    }
 }

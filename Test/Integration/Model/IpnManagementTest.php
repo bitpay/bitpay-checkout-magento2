@@ -240,6 +240,8 @@ class IpnManagementTest extends TestCase
 
         $content = $this->serializer->serialize($data);
         $this->request->setContent($content);
+        $signature = base64_encode(hash_hmac('sha256', $content, (string)$this->config->getToken(), true));
+        $this->request->getHeaders()->addHeaderLine('x-signature', $signature);
         $params = new DataObject($this->getParams());
         $invoice = $this->prepareInvoice($params);
         $bitpayClient = $this->getMockBuilder(\BitPaySDK\Client::class)

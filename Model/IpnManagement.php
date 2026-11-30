@@ -21,6 +21,7 @@ use Magento\Framework\UrlInterface;
 use Magento\Framework\Webapi\Rest\Request;
 use Magento\Framework\Webapi\Rest\Response;
 use Magento\Quote\Model\QuoteFactory;
+use Magento\Sales\Model\Order;
 use Magento\Sales\Model\OrderFactory;
 
 /**
@@ -246,18 +247,11 @@ class IpnManagement implements IpnManagementInterface
             $data = $allData['data'];
             $event = $allData['event'];
             $orderId = $data['orderId'];
-
-            $bitPayInvoiceData = $this->bitpayInvoiceRepository->getByOrderId($orderId);
-            if (!empty($bitPayInvoiceData['bitpay_token'])) {
-                $signingKey = $this->encryptor->decrypt($bitPayInvoiceData['bitpay_token']);
-                $xSignature = $this->request->getHeader('x-signature');
-
-                if (!$this->webhookVerifier->isValidHmac($signingKey, $xSignature, $requestBody)) {
-                    throw new HMACVerificationException('HMAC Verification Failed!');
-                }
-            }
-
             $orderInvoiceId = $data['id'];
+
+            $order = $this->orderFactory->create()->loadByIncrementId($orderId);
+            $this->verifySignature($requestBody, $order, (string)$orderInvoiceId);
+
             $row = $this->transactionRepository->findBy($orderId, $orderInvoiceId);
             $client = $this->client->initialize();
             $invoice = $client->getInvoice($orderInvoiceId);
@@ -281,7 +275,6 @@ class IpnManagement implements IpnManagementInterface
             $invoiceStatus = $this->invoice->getBPCCheckInvoiceStatus($client, $orderInvoiceId);
             $updateWhere = ['order_id = ?' => $orderId, 'transaction_id = ?' => $orderInvoiceId];
             $this->transactionRepository->update('transaction_status', $invoiceStatus, $updateWhere);
-            $order = $this->orderFactory->create()->loadByIncrementId($orderId);
             switch ($event['name']) {
                 case Invoice::COMPLETED:
                     if ($invoiceStatus == 'complete') {
@@ -315,6 +308,46 @@ class IpnManagement implements IpnManagementInterface
         } catch (\Exception $e) {
             $this->response->addMessage($e->getMessage(), 500);
             $this->logger->error($e->getMessage());
+        }
+    }
+
+    /**
+     * Verify the webhook HMAC signature. Every IPN must be signed, whatever the event.
+     *
+     * The signing key is the merchant token saved with the BitPay invoice when it was created.
+     * The row is keyed by the order entity ID, not the increment ID sent in the webhook.
+     * Invoices saved without a token fall back to the token in the current configuration.
+     *
+     * @param string $requestBody
+     * @param Order $order
+     * @param string $invoiceId
+     * @return void
+     * @throws HMACVerificationException
+     */
+    private function verifySignature(string $requestBody, Order $order, string $invoiceId): void
+    {
+        $signingKey = null;
+        $orderEntityId = $order->getId();
+        if ($orderEntityId) {
+            $bitPayInvoiceData = $this->bitpayInvoiceRepository->getByOrderIdAndInvoiceId(
+                (string)$orderEntityId,
+                $invoiceId
+            );
+            if (!empty($bitPayInvoiceData['bitpay_token'])) {
+                $signingKey = $this->encryptor->decrypt($bitPayInvoiceData['bitpay_token']);
+            }
+        }
+
+        if (empty($signingKey)) {
+            $signingKey = $this->config->getToken();
+        }
+
+        $xSignature = (string)$this->request->getHeader('x-signature');
+        if (empty($signingKey)
+            || $xSignature === ''
+            || !$this->webhookVerifier->isValidHmac($signingKey, $xSignature, $requestBody)
+        ) {
+            throw new HMACVerificationException('HMAC Verification Failed!');
         }
     }
 }

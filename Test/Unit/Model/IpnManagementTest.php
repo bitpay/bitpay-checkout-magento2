@@ -348,6 +348,7 @@ class IpnManagementTest extends TestCase
     public function testPostIpnRefund(): void
     {
         $this->preparePostIpn('invoice_refundComplete', 'refund');
+        $this->invoice->expects($this->once())->method('refundComplete');
 
         $this->ipnManagement->postIpn();
     }
@@ -367,18 +368,13 @@ class IpnManagementTest extends TestCase
 
     public function testPostIpnTransactionNotFound(): void
     {
-        $orderInvoiceId = '12';
-        $eventName = 'ivoice_confirmed';
-        $serializer = new Json();
-        $data = $this->prepareData($orderInvoiceId, $eventName);
+        $body = $this->prepareRequest($this->prepareData('12', 'ivoice_confirmed'));
+        $this->prepareOrder();
+        $this->expectStoredToken();
+        $this->expectSignature('testtoken', $body, true);
+
         $client = $this->getMockBuilder(\BitPaySDK\Client::class)->disableOriginalConstructor()->getMock();
-
-        $this->serializer->expects($this->once())->method('unserialize')->willReturn($data);
-        $serializerData = $serializer->serialize($data);
-        $this->request->expects($this->once())->method('getContent')->willReturn($serializerData);
-
-        $invoice = $this->prepareInvoice();
-        $client->expects($this->once())->method('getInvoice')->willReturn($invoice);
+        $client->expects($this->once())->method('getInvoice')->willReturn($this->prepareInvoice());
         $this->client->expects($this->once())->method('initialize')->willReturn($client);
         $this->transactionRepository->expects($this->once())->method('findBy')->willReturn([]);
 
@@ -387,25 +383,12 @@ class IpnManagementTest extends TestCase
 
     public function testPostIpnValidatorError(): void
     {
-        $eventName = 'ivoice_confirmed';
-        $orderInvoiceId = '12';
-        $data = [
-            'data' => [
-                'orderId' => '00000012',
-                'id' => $orderInvoiceId,
-                'buyerFields' => [
-                    'buyerName' => 'test',
-                    'buyerEmail' => 'test1@example.com',
-                    'buyerAddress1' => '12 test road'
-                ],
-                'amountPaid' => 1232132
-            ],
-            'event' => ['name' => $eventName]
-        ];
-        $serializer = new Json();
-        $serializerData = $serializer->serialize($data);
-        $this->serializer->expects($this->once())->method('unserialize')->willReturn($data);
-        $this->request->expects($this->once())->method('getContent')->willReturn($serializerData);
+        $data = $this->prepareData('12', 'ivoice_confirmed');
+        $data['data']['buyerFields']['buyerEmail'] = 'test1@example.com';
+        $body = $this->prepareRequest($data);
+        $this->prepareOrder();
+        $this->expectStoredToken();
+        $this->expectSignature('testtoken', $body, true);
 
         $invoice = $this->prepareInvoice();
         $client = $this->getMockBuilder(\BitPaySDK\Client::class)->disableOriginalConstructor()->getMock();
@@ -424,29 +407,15 @@ class IpnManagementTest extends TestCase
 
     public function testPostIpnNoValidatorErrorWhenEmailCasingMismatch(): void
     {
-        $eventName = 'ivoice_confirmed';
-        $orderInvoiceId = '12';
-        $data = [
-            'data' => [
-                'orderId' => '00000012',
-                'id' => $orderInvoiceId,
-                'buyerFields' => [
-                    'buyerName' => 'test',
-                    'buyerEmail' => 'Test@exaMple.COM',
-                    'buyerAddress1' => '12 test road'
-                ],
-                'amountPaid' => 1232132
-            ],
-            'event' => ['name' => $eventName]
-        ];
-        $serializer = new Json();
-        $serializerData = $serializer->serialize($data);
-        $this->serializer->expects($this->once())->method('unserialize')->willReturn($data);
-        $this->request->expects($this->once())->method('getContent')->willReturn($serializerData);
+        $data = $this->prepareData('12', 'ivoice_confirmed');
+        $data['data']['buyerFields']['buyerEmail'] = 'Test@exaMple.COM';
+        $body = $this->prepareRequest($data);
+        $this->prepareOrder();
+        $this->expectStoredToken();
+        $this->expectSignature('testtoken', $body, true);
 
-        $invoice = $this->prepareInvoice();
         $client = $this->getMockBuilder(\BitPaySDK\Client::class)->disableOriginalConstructor()->getMock();
-        $client->expects($this->once())->method('getInvoice')->willReturn($invoice);
+        $client->expects($this->once())->method('getInvoice')->willReturn($this->prepareInvoice());
         $this->client->expects($this->once())->method('initialize')->willReturn($client);
         $this->transactionRepository->expects($this->once())->method('findBy')->willReturn([]);
 
@@ -462,61 +431,124 @@ class IpnManagementTest extends TestCase
         $this->ipnManagement->postIpn();
     }
 
-    public function testPostIpnHmacVerificationSuccess(): void
+    /**
+     * The token row is saved with the order entity ID, so the lookup must not use the increment ID.
+     */
+    public function testPostIpnLooksUpTokenByOrderEntityIdAndInvoiceId(): void
     {
-        $this->bitpayInvoiceRepository->expects($this->once())->method('getByOrderId')->willReturn([
-            'order_id' => 12,
-            'invoice_id' => '12',
-            'expiration_time' => 1726740384932,
-            'acceptance_window'=> '',
-            'bitpay_token' => '0:3:testtokenencoded'
-        ]);
-        $this->encryptor->expects($this->once())->method('decrypt')->willReturn('testtoken');
-        $this->request->expects($this->once())->method('getHeader')->with('x-signature')->willReturn('test');
-        $this->webhookVerifier->expects($this->once())->method('isValidHmac')->willReturn(true);
+        $this->preparePostIpn('invoice_completed', 'complete', 345);
+        $this->invoice->expects($this->once())->method('complete');
         $this->response->expects($this->never())->method('addMessage');
 
-        $this->preparePostIpn('invoice_completed', 'test');
+        $this->ipnManagement->postIpn();
+    }
+
+    public function testPostIpnRejectsRequestWithoutSignature(): void
+    {
+        $this->prepareRequest($this->prepareData('12', 'invoice_refundComplete'));
+        $this->prepareOrder();
+        $this->expectStoredToken();
+        $this->request->expects($this->once())->method('getHeader')->with('x-signature')->willReturn(false);
+        $this->webhookVerifier->expects($this->never())->method('isValidHmac');
+
+        $this->expectRejected();
 
         $this->ipnManagement->postIpn();
     }
 
-    public function testPostIpnHmacVerificationFailure(): void
+    public function testPostIpnRejectsInvalidSignature(): void
     {
-        $orderInvoiceId = '12';
-        $data = $this->prepareData($orderInvoiceId, 'invoice_completed');
-        $serializer = new Json();
-        $serializerData = $serializer->serialize($data);
-        $this->serializer->expects($this->once())->method('unserialize')->willReturn($data);
-        $this->request->expects($this->once())->method('getContent')->willReturn($serializerData);
+        $body = $this->prepareRequest($this->prepareData('12', 'invoice_completed'));
+        $this->prepareOrder();
+        $this->expectStoredToken();
+        $this->expectSignature('testtoken', $body, false, 'forged');
 
-        $this->bitpayInvoiceRepository->expects($this->once())->method('getByOrderId')->willReturn([
-            'order_id' => 12,
-            'invoice_id' => '12',
-            'expiration_time' => 1726740384932,
-            'acceptance_window'=> '',
-            'bitpay_token' => '0:3:testtokenencoded'
-        ]);
-        $this->encryptor->expects($this->once())->method('decrypt')->willReturn('testtoken');
-        $this->request->expects($this->once())->method('getHeader')->with('x-signature')->willReturn('test');
-        $this->webhookVerifier->expects($this->once())->method('isValidHmac')->willReturn(false);
-        
-        $this->response->expects($this->once())
-            ->method('addMessage')
-            ->with('HMAC Verification Failed!', 500)
-            ->willReturnSelf();
+        $this->expectRejected();
 
         $this->ipnManagement->postIpn();
     }
 
-    private function preparePostIpn(string $eventName, string $invoiceStatus): void
+    /**
+     * Before the fix, a missing token row skipped the signature check and a forged
+     * refundComplete event could change a paid order.
+     */
+    public function testPostIpnRejectsForgedRefundWhenNoTokenIsStored(): void
     {
+        $body = $this->prepareRequest($this->prepareData('12', 'invoice_refundComplete'));
+        $this->prepareOrder();
+        $this->bitpayInvoiceRepository->expects($this->once())->method('getByOrderIdAndInvoiceId')
+            ->with('12', '12')->willReturn(null);
+        $this->encryptor->expects($this->never())->method('decrypt');
+        $this->config->method('getToken')->willReturn('configtoken');
+        $this->expectSignature('configtoken', $body, false, 'forged');
+
+        $this->expectRejected();
+
+        $this->ipnManagement->postIpn();
+    }
+
+    public function testPostIpnUsesConfiguredTokenWhenInvoiceHasNoStoredToken(): void
+    {
+        $this->preparePostIpn('invoice_completed', 'complete', 12, false);
+        $this->invoice->expects($this->once())->method('complete');
+        $this->response->expects($this->never())->method('addMessage');
+
+        $this->ipnManagement->postIpn();
+    }
+
+    public function testPostIpnForUnknownOrderUsesConfiguredToken(): void
+    {
+        $body = $this->prepareRequest($this->prepareData('12', 'invoice_completed'));
+        $this->prepareOrder(null);
+        $this->bitpayInvoiceRepository->expects($this->never())->method('getByOrderIdAndInvoiceId');
+        $this->config->method('getToken')->willReturn('configtoken');
+        $this->expectSignature('configtoken', $body, true);
+
+        $client = $this->getMockBuilder(\BitPaySDK\Client::class)->disableOriginalConstructor()->getMock();
+        $client->expects($this->once())->method('getInvoice')->willReturn($this->prepareInvoice());
+        $this->client->expects($this->once())->method('initialize')->willReturn($client);
+        $this->transactionRepository->expects($this->once())->method('findBy')->willReturn([]);
+        $this->response->expects($this->never())->method('addMessage');
+
+        $this->ipnManagement->postIpn();
+    }
+
+    public function testPostIpnRejectsWhenNoTokenIsAvailable(): void
+    {
+        $this->prepareRequest($this->prepareData('12', 'invoice_refundComplete'));
+        $this->prepareOrder();
+        $this->bitpayInvoiceRepository->method('getByOrderIdAndInvoiceId')->willReturn(null);
+        $this->config->method('getToken')->willReturn(null);
+        $this->request->method('getHeader')->with('x-signature')->willReturn('some-signature');
+        $this->webhookVerifier->expects($this->never())->method('isValidHmac');
+
+        $this->expectRejected();
+
+        $this->ipnManagement->postIpn();
+    }
+
+    private function preparePostIpn(
+        string $eventName,
+        string $invoiceStatus,
+        int $orderEntityId = 12,
+        bool $hasStoredToken = true
+    ): void {
         $orderInvoiceId = '12';
         $data = $this->prepareData($orderInvoiceId, $eventName);
-        $serializer = new Json();
-        $serializerData = $serializer->serialize($data);
-        $this->serializer->expects($this->once())->method('unserialize')->willReturn($data);
-        $this->request->expects($this->once())->method('getContent')->willReturn($serializerData);
+        $body = $this->prepareRequest($data);
+        $this->prepareOrder($orderEntityId, $data['data']['orderId']);
+        $this->config->method('getToken')->willReturn('test');
+        if ($hasStoredToken) {
+            $this->expectStoredToken((string)$orderEntityId, $orderInvoiceId);
+            $this->expectSignature('testtoken', $body, true);
+        } else {
+            $this->bitpayInvoiceRepository->expects($this->once())->method('getByOrderIdAndInvoiceId')
+                ->with((string)$orderEntityId, $orderInvoiceId)
+                ->willReturn(['order_id' => $orderEntityId, 'invoice_id' => $orderInvoiceId, 'bitpay_token' => null]);
+            $this->encryptor->expects($this->never())->method('decrypt');
+            $this->expectSignature('test', $body, true);
+        }
+
         $this->transactionRepository->expects($this->once())->method('findBy')->willReturn([
             'id' => '1',
             'order_id' => '12',
@@ -530,16 +562,69 @@ class IpnManagementTest extends TestCase
         $this->client->expects($this->once())->method('initialize')->willReturn($client);
 
         $this->config->expects($this->once())->method('getBitpayEnv')->willReturn('test');
-        $this->config->expects($this->once())->method('getToken')->willReturn('test');
         $this->invoice->expects($this->once())->method('getBPCCheckInvoiceStatus')->willReturn($invoiceStatus);
+    }
+
+    /**
+     * Set the request body and return it, so signature checks can assert on it
+     */
+    private function prepareRequest(array $data): string
+    {
+        $body = (new Json())->serialize($data);
+        $this->serializer->expects($this->once())->method('unserialize')->willReturn($data);
+        $this->request->expects($this->once())->method('getContent')->willReturn($body);
+
+        return $body;
+    }
+
+    private function prepareOrder(?int $orderEntityId = 12, string $incrementId = '00000012'): MockObject
+    {
         $order = $this->getMock(Order::class);
-        $order->expects($this->once())
-            ->method('loadByIncrementId')
-            ->with($data['data']['orderId'])
+        $order->expects($this->once())->method('loadByIncrementId')->with($incrementId)->willReturnSelf();
+        $order->method('getId')->willReturn($orderEntityId);
+        $this->orderFactory->expects($this->once())->method('create')->willReturn($order);
+
+        return $order;
+    }
+
+    private function expectStoredToken(string $orderEntityId = '12', string $invoiceId = '12'): void
+    {
+        $this->bitpayInvoiceRepository->expects($this->once())->method('getByOrderIdAndInvoiceId')
+            ->with($orderEntityId, $invoiceId)
+            ->willReturn([
+                'order_id' => (int)$orderEntityId,
+                'invoice_id' => $invoiceId,
+                'expiration_time' => 1726740384932,
+                'acceptance_window' => '',
+                'bitpay_token' => '0:3:testtokenencoded'
+            ]);
+        $this->encryptor->expects($this->once())->method('decrypt')
+            ->with('0:3:testtokenencoded')->willReturn('testtoken');
+    }
+
+    private function expectSignature(
+        string $signingKey,
+        string $body,
+        bool $isValid,
+        string $signature = 'valid-signature'
+    ): void {
+        $this->request->expects($this->once())->method('getHeader')->with('x-signature')->willReturn($signature);
+        $this->webhookVerifier->expects($this->once())->method('isValidHmac')
+            ->with($signingKey, $signature, $body)
+            ->willReturn($isValid);
+    }
+
+    private function expectRejected(): void
+    {
+        $this->response->expects($this->once())
+            ->method('addMessage')
+            ->with('HMAC Verification Failed!', 500)
             ->willReturnSelf();
-        $this->orderFactory->expects($this->once())
-            ->method('create')
-            ->willReturn($order);
+        $this->client->expects($this->never())->method('initialize');
+        $this->transactionRepository->expects($this->never())->method('findBy');
+        $this->transactionRepository->expects($this->never())->method('update');
+        $this->invoice->expects($this->never())->method('refundComplete');
+        $this->invoice->expects($this->never())->method('complete');
     }
 
     /**
